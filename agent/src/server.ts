@@ -2,13 +2,14 @@ import { Hono } from "hono";
 import type { Hex } from "viem";
 import { z } from "zod";
 import { MESH_SIGNATURE_HEADER, verifyMesh } from "./meshSignature.js";
-import { phoneMessage, RECEIPT_CT, type Receipt } from "./messages.js";
+import { RECEIPT_CT } from "./messages.js";
 import { log, type Origin, type Settler } from "./settler.js";
 import type { ActivityFeed } from "./activity.js";
 import { renderActivity } from "./page.js";
 import { addOwnerRoutes } from "./ownerRoutes.js";
 import { addStarterRoutes } from "./starterRoutes.js";
 import { addPublicRoutes } from "./publicRoutes.js";
+import { PhoneDesk, type PhoneAnswer } from "./phone.js";
 import { addAllowanceRoutes } from "./allowance.js";
 
 const MAX_MESH_BYTES = 2048;
@@ -34,13 +35,8 @@ export function createApp(settler: Settler, feed?: ActivityFeed, opts: { fetchIm
   /** Leave a margin under the Cloud's 5 s webhook timeout. */
   const deadline = () => Date.now() + cfg.confirmWaitMs;
 
-  async function dispatch(raw: unknown, origin: Origin = {}): Promise<Receipt | { error: string }> {
-    const parsed = phoneMessage.safeParse(raw);
-    if (!parsed.success) return { error: "invalid_message" };
-    const m = parsed.data;
-    if (m.t === "voucher") return settler.handleVoucher(m, deadline(), origin);
-    return settler.handleStatus(m.sessionId as Hex, m.nonce as Hex, deadline());
-  }
+  const desk = new PhoneDesk(settler, feed);
+  const dispatch = (raw: unknown, origin: Origin = {}): Promise<PhoneAnswer> => desk.answer(raw, deadline(), origin);
 
   /** Liveness only (used by Docker and the deploy check). /health also checks the chain and gas. */
   app.get("/live", (c) => c.json({ ok: true }));
@@ -70,7 +66,7 @@ export function createApp(settler: Settler, feed?: ActivityFeed, opts: { fetchIm
       id: ev.data.id,
       node: ev.data.node?.mesh_node_id,
       hops: ev.data.hop_count,
-      result: "status" in answer ? answer.status : answer.error,
+      result: "status" in answer ? answer.status : "error" in answer ? answer.error : answer.t,
     });
 
     const out = Buffer.from(JSON.stringify(answer), "utf8");
@@ -90,7 +86,7 @@ export function createApp(settler: Settler, feed?: ActivityFeed, opts: { fetchIm
 
   addOwnerRoutes(app, settler);
   addStarterRoutes(app, settler);
-  addPublicRoutes(app, settler, feed);
+  addPublicRoutes(app, settler, feed, desk);
   addAllowanceRoutes(app, settler, opts.fetchImpl);
 
   /** Public lookup: receipts only say what is already public on chain. */

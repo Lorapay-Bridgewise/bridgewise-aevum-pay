@@ -30,8 +30,13 @@ Details, or with "Show technical details" turned on in Safety.
    registered one, the app warns before paying. Safety can refuse unregistered payees altogether.
    You can register your own name in Safety, without gas, and find a registered shop by name in
    Contacts.
-5. **Money in.** Payments to your wallet show on Home as "Received", with the payer's registered
-   name when they have one.
+5. **Money in, spendable offline.** The vault pays you inside it, so money you receive is offline
+   money at once. Without signal, the phone asks the agent for its balance through nearby phones
+   about once a minute (a signed statement), so you can spend what you were paid while still
+   offline. Home shows "Balance checked through a nearby phone" when that is where it came from.
+   All payments (Home, See all) are fetched the same way without signal: signed pages through
+   nearby phones, with "Show older payments" to page back. The eye button on Home and in All
+   payments hides every amount.
 6. **Paying with your own internet.** When the paying phone is online, the voucher goes straight to
    the agent (`POST /v1/pay`) and the mesh is the fallback; the receipt is checked the same way.
 7. **Allowance agent.** In Limits, say it in your own words ("$10 a day this week, nothing over $3

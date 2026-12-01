@@ -77,11 +77,22 @@ contract OfflineVaultTest is Test {
         OfflineVault.Voucher memory v = _voucher(2 * ONE, keccak256("n1"));
         _settle(v, ONE / 100);
 
-        assertEq(token.balanceOf(payee), 2 * ONE);
+        assertEq(vault.balanceOf(payee), 2 * ONE);
         assertEq(token.balanceOf(agent), ONE / 100);
         assertEq(vault.balanceOf(owner), 20 * ONE - 2 * ONE - ONE / 100);
         assertEq(vault.remainingToday(sessionId), 8 * ONE);
         assertTrue(vault.voucherUsed(sessionId, keccak256("n1")));
+    }
+
+    function test_payeeCanTakeReceivedMoneyOut() public {
+        _settle(_voucher(2 * ONE, keccak256("w1")), ONE / 100);
+        assertEq(token.balanceOf(payee), 0); // paid inside the vault, as offline money
+        vm.prank(payee);
+        vault.withdraw(payee, 2 * ONE);
+        assertEq(token.balanceOf(payee), 2 * ONE);
+        assertEq(vault.balanceOf(payee), 0);
+        // the vault still holds exactly what it owes
+        assertEq(token.balanceOf(address(vault)), vault.balanceOf(owner));
     }
 
     function test_settle_twoOfflineVouchersInAnyOrder() public {
@@ -89,7 +100,7 @@ contract OfflineVaultTest is Test {
         OfflineVault.Voucher memory b = _voucher(1 * ONE, keccak256("b"));
         _settle(b, 0); // arrives first over the mesh
         _settle(a, 0);
-        assertEq(token.balanceOf(payee), 2 * ONE);
+        assertEq(vault.balanceOf(payee), 2 * ONE);
     }
 
     function test_settle_acceptsHighS() public {
@@ -98,7 +109,7 @@ contract OfflineVaultTest is Test {
         bytes32 highS = uint256(s) > P256_N / 2 ? s : bytes32(P256_N - uint256(s));
         vm.prank(agent);
         vault.settle(v, r, highS, 0, agent);
-        assertEq(token.balanceOf(payee), ONE);
+        assertEq(vault.balanceOf(payee), ONE);
     }
 
     function test_dailyCapResetsNextDay() public {
@@ -333,6 +344,6 @@ contract OfflineVaultTest is Test {
             } catch {}
         }
         assertLe(settled, 10 * ONE);
-        assertEq(token.balanceOf(payee), settled);
+        assertEq(vault.balanceOf(payee), settled);
     }
 }

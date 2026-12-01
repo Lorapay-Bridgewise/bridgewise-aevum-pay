@@ -36,10 +36,64 @@ export const statusMessage = z.object({
   nonce: bytes32,
 });
 
-export const phoneMessage = z.discriminatedUnion("t", [voucherMessage, statusMessage]);
+/**
+ * "What is my balance now?" A phone with no signal asks this over the mesh, so it can spend
+ * money it received while offline. sessionId is the phone's own session (or zero for none).
+ */
+export const stateMessage = z.object({
+  t: z.literal("state"),
+  owner: address,
+  sessionId: bytes32,
+});
+
+/** "My payments, please" (a page of history). before: [block, logIndex] of the last item already held. */
+export const historyMessage = z.object({
+  t: z.literal("history"),
+  owner: address,
+  before: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+});
+
+export const phoneMessage = z.discriminatedUnion("t", [voucherMessage, statusMessage, stateMessage, historyMessage]);
 
 export type VoucherMessage = z.infer<typeof voucherMessage>;
 export type StatusMessage = z.infer<typeof statusMessage>;
+export type StateMessage = z.infer<typeof stateMessage>;
+export type HistoryMessage = z.infer<typeof historyMessage>;
+
+/**
+ * A page of an owner's payments, signed: History(owner, itemsHash, readAt), where itemsHash is
+ * keccak256 of the UTF-8 JSON of `items` exactly as sent.
+ */
+export type HistoryPage = {
+  t: "history";
+  owner: Address;
+  items: unknown[];
+  more: boolean;
+  readAt: number;
+  agent: Address;
+  sig: Hex;
+};
+
+/**
+ * The agent's answer to a state message: the owner's balances as read from the chain at
+ * `block`, signed (EIP-712, same domain as receipts). `incoming` (recent money paid to the
+ * owner) is for display only and is not signed. Every amount the phone spends from still has
+ * to pass the vault's own balance check, so a wrong statement can never move money.
+ */
+export type Statement = {
+  t: "statement";
+  owner: Address;
+  sessionId: Hex;
+  vaultUnits: string;
+  walletUnits: string;
+  remainingToday: string;
+  revoked: boolean;
+  block: string;
+  readAt: number; // unix seconds, when the agent read the chain
+  incoming: { nonce: Hex; amount: string; from: Address | null; time: number | null }[];
+  agent: Address;
+  sig: Hex;
+};
 
 export type Voucher = {
   sessionId: Hex;

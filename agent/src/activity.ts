@@ -8,6 +8,12 @@ const CHUNK = 1_000n;
 const MAX_CHUNKS_PER_SYNC = 200;
 const KEEP = 5_000;
 
+/**
+ * One payment in an owner's history, kept short so a page fits one mesh reply:
+ * [direction ("i" in, "o" out), amount, the other side's address, unix time, voucher nonce, block, log index]
+ */
+export type HistoryItem = ["i" | "o", string, Address | null, number | null, Hex | string, number, number];
+
 export type VaultEvent = {
   kind: "Deposited" | "Withdrawn" | "SessionOpened" | "SessionRevoked" | "VoucherSettled";
   block: string;
@@ -72,6 +78,31 @@ export class ActivityFeed {
       }
     }
     return out;
+  }
+
+  /**
+   * An owner's payments, newest first: money in (paid to them) and money out (from any of their
+   * phone keys). `before` is a position from an earlier page, to page back.
+   */
+  historyOf(owner: Address, n = 8, before?: { block: bigint; logIndex: number }): { items: HistoryItem[]; more: boolean } {
+    const want = owner.toLowerCase();
+    const items: HistoryItem[] = [];
+    let more = false;
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const e = this.events[i];
+      if (e.kind !== "VoucherSettled") continue;
+      if (before && (BigInt(e.block) > before.block || (BigInt(e.block) === before.block && e.logIndex >= before.logIndex))) continue;
+      const from = e.sessionId ? this.owners.get(e.sessionId.toLowerCase()) : undefined;
+      const isIn = e.payee?.toLowerCase() === want;
+      const isOut = from?.toLowerCase() === want;
+      if (!isIn && !isOut) continue;
+      if (items.length === n) {
+        more = true;
+        break;
+      }
+      items.push([isIn ? "i" : "o", e.amount ?? "0", (isIn ? from : e.payee) ?? null, e.time ?? null, e.nonce ?? "0x", Number(e.block), e.logIndex]);
+    }
+    return { items, more };
   }
 
   /** One pass. Concurrent callers share the same pass. */

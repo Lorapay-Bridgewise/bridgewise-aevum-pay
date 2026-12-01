@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.10",
-    "better-sqlite3": "^13.2.0",
+    "better-sqlite3": "11.7.0",
     "hono": "^4.13.19",
     "viem": "^2.58.2",
     "zod": "^4.6.7"

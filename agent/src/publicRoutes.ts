@@ -3,7 +3,8 @@ import { getAddress, isAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
 import { payeeRegistryAbi } from "./abi.js";
 import type { ActivityFeed } from "./activity.js";
-import { phoneMessage, type Receipt } from "./messages.js";
+import { phoneMessage } from "./messages.js";
+import type { PhoneDesk } from "./phone.js";
 import { RateLimiter } from "./rateLimit.js";
 import { log, type Settler } from "./settler.js";
 
@@ -109,7 +110,7 @@ export class Names {
   }
 }
 
-export function addPublicRoutes(app: Hono, settler: Settler, feed?: ActivityFeed) {
+export function addPublicRoutes(app: Hono, settler: Settler, feed: ActivityFeed | undefined, desk: PhoneDesk) {
   const cfg = settler.cfg;
   const names = new Names(settler);
   const perIp = new RateLimiter(60);
@@ -131,16 +132,23 @@ export function addPublicRoutes(app: Hono, settler: Settler, feed?: ActivityFeed
   // ---------------------------------------------------------------- pay with your own internet
 
   app.post("/v1/pay", async (c) => {
-    const parsed = phoneMessage.safeParse(await readJson(c));
-    if (!parsed.success) return c.json({ error: "invalid_message" }, 400);
-    const m = parsed.data;
-    const deadline = Date.now() + cfg.confirmWaitMs;
-    const answer: Receipt =
-      m.t === "voucher"
-        ? await settler.handleVoucher(m, deadline, { node: `ip:${clientIp(c)}` })
-        : await settler.handleStatus(m.sessionId as Hex, m.nonce as Hex, deadline);
-    log("info", "direct_message", { t: m.t, status: answer.status, reason: answer.reason });
+    const raw = await readJson(c);
+    if (!phoneMessage.safeParse(raw).success) return c.json({ error: "invalid_message" }, 400);
+    const answer = await desk.answer(raw, Date.now() + cfg.confirmWaitMs, { node: `ip:${clientIp(c)}` });
+    log("info", "direct_message", { t: (raw as { t: string }).t, status: "status" in answer ? answer.status : undefined });
+    if ("error" in answer) return c.json(answer, answer.error === "rate_limited" ? 429 : 503);
     return c.json(answer);
+  });
+
+  // ---------------------------------------------------------------- history (same signed pages as over the mesh)
+
+  app.get("/v1/history/:address", async (c) => {
+    const a = c.req.param("address");
+    if (!isAddress(a, { strict: false })) return c.json({ error: "invalid_address" }, 400);
+    const b = (c.req.query("before") ?? "").split(",").map(Number);
+    const before = b.length === 2 && b.every((x) => Number.isInteger(x) && x >= 0) ? (b as [number, number]) : undefined;
+    const page = await desk.history(getAddress(a), before);
+    return "error" in page ? c.json(page, 404) : c.json(page);
   });
 
   // ---------------------------------------------------------------- money in

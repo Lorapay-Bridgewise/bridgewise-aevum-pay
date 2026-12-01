@@ -3,7 +3,8 @@ import type { Address, Hex, PublicClient } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { AgentApi } from '../../src/core/agentApi';
 import { AEVUM_TESTNET, type AppConfig } from '../../src/core/config';
-import { RECEIPT_TYPES, type SettlementStatus } from '../../src/core/receipt';
+import { HISTORY_TYPES, RECEIPT_TYPES, STATEMENT_TYPES, type HistoryItem, type SettlementStatus } from '../../src/core/receipt';
+import { keccak256, toBytes } from 'viem';
 import { softwareSigner, type AuthKind, type KeySigner } from '../../src/native/keystore';
 import type { Deps } from '../../src/payments/engine';
 import { useApp } from '../../src/state/store';
@@ -74,6 +75,56 @@ export async function receiptFor(
   return { status: 'delivered' as const, body: new TextEncoder().encode(JSON.stringify(r)), contentType: 'application/vnd.bwpay.receipt+json', code: null, message: null };
 }
 
+/** The agent's signed balance statement, as it comes back over the mesh. */
+export async function statementFor(
+  o: { owner: Address; sessionId: Hex; vaultUnits: bigint; walletUnits?: bigint; remainingToday: bigint; revoked?: boolean; readAt: number },
+  incoming: { nonce: Hex; amount: string; from: Address | null; time: number | null }[] = [],
+  by = AGENT,
+) {
+  const message = {
+    owner: o.owner,
+    sessionId: o.sessionId,
+    vaultUnits: o.vaultUnits,
+    walletUnits: o.walletUnits ?? 0n,
+    remainingToday: o.remainingToday,
+    revoked: o.revoked ?? false,
+    block: 100n,
+    readAt: BigInt(o.readAt),
+  };
+  const sig = await by.signTypedData({
+    domain: { name: 'Bridgewise Settlement Agent', version: '1', chainId: cfg.chainId, verifyingContract: cfg.vault },
+    types: STATEMENT_TYPES,
+    primaryType: 'Statement',
+    message,
+  });
+  return {
+    t: 'statement',
+    owner: o.owner,
+    sessionId: o.sessionId,
+    vaultUnits: message.vaultUnits.toString(),
+    walletUnits: message.walletUnits.toString(),
+    remainingToday: message.remainingToday.toString(),
+    revoked: message.revoked,
+    block: '100',
+    readAt: o.readAt,
+    incoming,
+    agent: by.address,
+    sig,
+  };
+}
+
+/** A signed history page, as the agent sends it (over the mesh or the web). */
+export async function historyFor(owner: Address, items: HistoryItem[], more = false, by = AGENT) {
+  const readAt = Math.floor(Date.now() / 1000);
+  const sig = await by.signTypedData({
+    domain: { name: 'Bridgewise Settlement Agent', version: '1', chainId: cfg.chainId, verifyingContract: cfg.vault },
+    types: HISTORY_TYPES,
+    primaryType: 'History',
+    message: { owner, itemsHash: keccak256(toBytes(JSON.stringify(items))), readAt: BigInt(readAt) },
+  });
+  return { t: 'history', owner, items, more, readAt, agent: by.address, sig };
+}
+
 /** The phone: what kind of lock it has, and whether the person passes the fingerprint prompt. */
 export const phone = { auth: 'biometric' as AuthKind, passes: true, prompts: [] as string[] };
 
@@ -142,6 +193,7 @@ export function resetState() {
     incoming: [],
     names: {},
     registry: undefined,
+    vault: undefined,
   });
   Object.assign(phone, { auth: 'biometric', passes: true, prompts: [] });
   Object.assign(chain, {

@@ -1,5 +1,7 @@
 import {
   erc20Abi,
+  keccak256,
+  toBytes,
   BaseError,
   ContractFunctionRevertedError,
   createPublicClient,
@@ -17,7 +19,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { offlineVaultAbi } from "./abi.js";
 import type { Config } from "./config.js";
-import { toVoucher, type Receipt, type VoucherMessage, type Voucher } from "./messages.js";
+import { toVoucher, type HistoryPage, type Receipt, type Statement, type VoucherMessage, type Voucher } from "./messages.js";
 import { Store, type Row } from "./store.js";
 import { RateLimiter } from "./rateLimit.js";
 
@@ -526,6 +528,77 @@ export class Settler {
   }
 
   /**
+   * The owner's balances right now, read from the chain at one block and signed. A phone with
+   * no signal asks for this over the mesh, so it can spend money it was paid while offline.
+   */
+  async statement(owner: Address, sessionId: Hex, incoming: Statement["incoming"] = []): Promise<Statement> {
+    const block = await this.publicClient.getBlockNumber({ cacheTime: 0 });
+    const at = { blockNumber: block } as const;
+    const noSession = sessionId === ZERO_HASH;
+    const [vaultUnits, walletUnits, session, remaining] = await Promise.all([
+      this.publicClient.readContract({ address: this.cfg.vault, abi: offlineVaultAbi, functionName: "balanceOf", args: [owner], ...at }),
+      this.tokenBalanceAt(owner, block),
+      noSession
+        ? null
+        : this.publicClient.readContract({ address: this.cfg.vault, abi: offlineVaultAbi, functionName: "getSession", args: [sessionId], ...at }),
+      noSession
+        ? 0n
+        : this.publicClient.readContract({ address: this.cfg.vault, abi: offlineVaultAbi, functionName: "remainingToday", args: [sessionId], ...at }),
+    ]);
+    const s = session as { owner: Address; revoked: boolean } | null;
+    // A session that is not this owner's reads as revoked: the phone must not spend from it
+    const revoked = s ? s.revoked || s.owner.toLowerCase() !== owner.toLowerCase() : false;
+    const readAt = Math.floor(Date.now() / 1000);
+    const message = {
+      owner,
+      sessionId,
+      vaultUnits: vaultUnits as bigint,
+      walletUnits,
+      remainingToday: remaining as bigint,
+      revoked,
+      block,
+      readAt: BigInt(readAt),
+    };
+    const sig = await this.account.signTypedData!({
+      domain: { name: "Bridgewise Settlement Agent", version: "1", chainId: this.cfg.chainId, verifyingContract: this.cfg.vault },
+      types: STATEMENT_TYPES,
+      primaryType: "Statement",
+      message,
+    });
+    return {
+      t: "statement",
+      owner,
+      sessionId,
+      vaultUnits: message.vaultUnits.toString(),
+      walletUnits: walletUnits.toString(),
+      remainingToday: message.remainingToday.toString(),
+      revoked,
+      block: block.toString(),
+      readAt,
+      incoming,
+      agent: this.agentAddress,
+      sig,
+    };
+  }
+
+  /** Signs a page of history, so the phone knows the agent sent it and nobody on the way changed it. */
+  async signHistory(owner: Address, items: unknown[], more: boolean): Promise<HistoryPage> {
+    const readAt = Math.floor(Date.now() / 1000);
+    const itemsHash = keccak256(toBytes(JSON.stringify(items)));
+    const sig = await this.account.signTypedData!({
+      domain: { name: "Bridgewise Settlement Agent", version: "1", chainId: this.cfg.chainId, verifyingContract: this.cfg.vault },
+      types: HISTORY_TYPES,
+      primaryType: "History",
+      message: { owner, itemsHash, readAt: BigInt(readAt) },
+    });
+    return { t: "history", owner, items, more, readAt, agent: this.agentAddress, sig };
+  }
+
+  private async tokenBalanceAt(owner: Address, blockNumber: bigint): Promise<bigint> {
+    return this.publicClient.readContract({ address: await this.token(), abi: erc20Abi, functionName: "balanceOf", args: [owner], blockNumber });
+  }
+
+  /**
    * Every answer is signed by the agent (EIP-712), so the phone can check it came from this agent,
    * not only from the Cloud that carried it. The phone can also check confirmed receipts on chain.
    */
@@ -553,6 +626,27 @@ export class Settler {
     return { t: "receipt", ...r, agent: this.agentAddress, issuedAt, sig };
   }
 }
+
+export const STATEMENT_TYPES = {
+  Statement: [
+    { name: "owner", type: "address" },
+    { name: "sessionId", type: "bytes32" },
+    { name: "vaultUnits", type: "uint256" },
+    { name: "walletUnits", type: "uint256" },
+    { name: "remainingToday", type: "uint256" },
+    { name: "revoked", type: "bool" },
+    { name: "block", type: "uint64" },
+    { name: "readAt", type: "uint64" },
+  ],
+} as const;
+
+export const HISTORY_TYPES = {
+  History: [
+    { name: "owner", type: "address" },
+    { name: "itemsHash", type: "bytes32" },
+    { name: "readAt", type: "uint64" },
+  ],
+} as const;
 
 export const RECEIPT_TYPES = {
   Receipt: [

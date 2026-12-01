@@ -50,6 +50,7 @@ Core workflows, each with its code:
 | Confirmation of Payee | Name registered on chain, looked up before paying, kept for offline | `src/PayeeRegistry.sol`, `/v1/names` |
 | Allowance agent | "$10 a day this week" becomes limits the person approves | `agent/src/allowance.ts`, `app/src/screens/LimitsScreen.tsx` |
 | Money in | The payee sees who paid them | `GET /v1/payments/to/:address` |
+| Spend received money offline | Payee paid inside the vault; the phone asks for a signed balance over the mesh | `OfflineVault.settle`, `agent/src/phone.ts`, `engine.ts` `askBalanceOffline` |
 | Revoke and withdraw | Turn the phone off, move money back | `revokeBySig`, `withdrawBySig` |
 
 ## Network
@@ -81,8 +82,13 @@ Core workflows, each with its code:
    key with a per payment cap, a daily cap and an expiry (`openSession` or `openSessionBySig`).
 3. **Pay offline.** The phone signs a `Voucher` (payee, amount, max fee, random nonce, valid before).
 4. **Settle.** Anyone online can call `settle`. The vault checks the signature, the caps, the expiry and the
-   nonce, pays the payee, and pays the submitter a fee no larger than the signed `maxFee`.
-5. **Revoke.** The owner can revoke a session at any time (`revokeSession` or `revokeBySig` from another device),
+   nonce, pays the payee **into the payee's own vault balance**, and pays the submitter a fee no larger than
+   the signed `maxFee`. Money received is offline money straight away; `withdraw` takes it out to a wallet.
+5. **Spend what you received, offline.** A phone with no signal asks the agent for its balance over the mesh
+   (a `state` message). The agent answers with a signed statement (EIP-712) read from the chain, which the
+   phone spends from. The vault still checks every payment against the real balance, so a wrong statement
+   can never move money.
+6. **Revoke.** The owner can revoke a session at any time (`revokeSession` or `revokeBySig` from another device),
    and withdraw what is left.
 
 The owner never needs tQDAY: every owner action has a signed version the agent can relay, and the agent
@@ -201,10 +207,91 @@ forge script script/DeployRegistry.s.sol --rpc-url aevum --account aevum-payer -
 4. **Gas.** The P-256 check runs in Solidity (about 376k gas per settlement on Aevum) because Aevum has no
    P-256 precompile yet. At the testnet gas price seen on 20 Nov (8 wei) that is negligible. The contract uses
    the RIP-7212 precompile automatically if one appears.
-5. **Registered names are first come, first served.** The registry proves which wallet holds a name, not
+5. **Received money needs a route to the agent once.** A phone that was paid while offline can spend
+   that money offline as soon as its balance question reaches the agent through any phone with signal.
+   In a place where no phone anywhere has signal, received money waits until one does; money already
+   held is spendable offline throughout.
+6. **Registered names are first come, first served.** The registry proves which wallet holds a name, not
    who someone is in the world, so the app says "registered name", never "verified identity".
-6. **The Bridgewise Mesh SDK is not part of this repository.** The app needs it next to this
+7. **The Bridgewise Mesh SDK is not part of this repository.** The app needs it next to this
    repository (`../../mesh-sdk`) to build.
+
+## Agent API reference
+
+The settlement agent at `agent.lorapay.io` exposes these endpoints. All JSON bodies are validated with Zod; invalid requests return 400.
+
+### Public routes (any phone with internet)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/config` | Agent capabilities: vault address, registry, fee, allowance mode, commit hash |
+| `POST` | `/v1/pay` | Submit a voucher directly (same rails as mesh webhook); returns signed receipt or status |
+| `GET` | `/v1/payments/to/:address` | Incoming payments to an address, with payer names from the registry |
+| `GET` | `/v1/names/:address` | Look up the registered name for a wallet address |
+| `GET` | `/v1/names?name=...` | Look up the wallet address holding a registered name |
+| `POST` | `/v1/names` | Register a name on-chain (gasless: owner's EIP-712 signature) |
+| `POST` | `/v1/names/release` | Release a registered name (gasless) |
+| `GET` | `/v1/history/:address?before=block,logIndex` | Paginated payment history, signed pages |
+| `GET` | `/v1/vouchers/:sessionId/:nonce` | Check whether a specific voucher has been settled |
+
+### Owner routes (gasless relay, owner's EIP-712 signature required)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/owner/deposit` | Deposit tUSD8 via ERC-2612 permit (`depositWithPermit`) |
+| `POST` | `/v1/owner/session` | Open a scoped P-256 session with caps and expiry (`openSessionBySig`) |
+| `POST` | `/v1/owner/revoke` | Revoke a session key (`revokeBySig`) |
+| `POST` | `/v1/owner/withdraw` | Withdraw vault balance to a wallet (`withdrawBySig`) |
+
+### Allowance agent
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/allowance` | Natural-language spending limits to proposed caps (Claude or rules-based) |
+
+### Infrastructure
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/live` | Liveness probe (Docker / deploy health check) |
+| `GET` | `/health` | Chain connectivity, gas balance, deployed commit |
+| `GET` | `/activity` | HTML page: all vault events indexed from Aevum testnet |
+| `GET` | `/v1/activity` | JSON: event totals and latest 100 events |
+| `POST` | `/mesh/webhook` | Bridgewise Mesh Cloud webhook (HMAC verified) |
+| `GET` | `/v1/starter` | Whether starter money is available and the gift amount |
+| `POST` | `/v1/starter` | Claim one-time starter tUSD8 for a new empty wallet |
+
+All owner and starter routes enforce per-key, per-IP, and per-day rate limits. The settlement agent simulates every transaction before submission; if any rail fails (expired session, cap exceeded, insufficient gas budget, replay), it rejects without spending gas.
+
+## Tests
+
+```bash
+# Smart contracts (Foundry)
+forge test          # 34 tests: 24 OfflineVault + 10 PayeeRegistry, including fuzz
+
+# Settlement agent (Vitest e2e, requires Foundry's anvil on PATH)
+cd agent && npm test
+
+# Android app (Jest, requires forge build artifacts)
+cd app && npm test
+```
+
+| Suite | Framework | Tests | Status | What it covers |
+|---|---|---|---|---|
+| `test/OfflineVault.t.sol` | Foundry | 24 | All passing | Settlement, replay, caps, expiry, revoke, gasless sigs, fuzz daily cap |
+| `test/PayeeRegistry.t.sol` | Foundry | 10 | All passing | Register, lookup, release, gasless sigs, case-insensitive names |
+| `agent/test/agent.e2e.test.ts` | Vitest | 37 | All passing | Webhook settlement, receipt verification, idempotency, tamper rejection, all rails, owner relay, starter money, allowance agent, activity indexing, mesh history |
+| `app/__tests__/*.test.ts(x)` | Jest | 48 (4 suites) | All passing | Offline pay, mesh delivery, receipt checks, fingerprint/PIN, limits, auto top-up, balance statements, vault migration, history paging, chain utils, unit conversion, component smoke |
+
+## Roadmap & path to mainnet
+
+Bridgewise Aevum Pay is designed for a straightforward transition to QDay mainnet:
+
+1. **Swap RPC and token address.** Point the agent config at the QDay mainnet RPC and the production USD8 contract. The contracts are EVM-version agnostic (Shanghai target compiles on any post-Shanghai chain).
+2. **RIP-7212 P-256 precompile.** The `OfflineVault` already checks for the RIP-7212 precompile at address `0x0100` and falls back to Solidity verification. When QDay mainnet ships the precompile, settlement gas drops from ~376k to ~5k automatically — no contract change needed.
+3. **Mesh SDK distribution.** The Bridgewise Mesh SDK scales with phone density. For mainnet, the SDK would be distributed as an npm package rather than a sibling directory, removing the current build dependency.
+4. **Distribution.** The app targets merchants and consumers in regions where payment failures from poor connectivity cost real revenue (3-5 out of 10 transactions in parts of Africa and Southeast Asia). The agent-as-infrastructure model means any merchant network can run their own settlement agent, or use a shared one, paying only the per-transaction fee in stablecoin.
+5. **Wallet recovery.** Testnet intentionally omits seed phrases. For mainnet, account abstraction (ERC-4337) or social recovery would replace the single-device Keystore model, allowing users to recover funds if their phone is lost.
 
 ## License
 

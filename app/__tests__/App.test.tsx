@@ -191,3 +191,15 @@ test('the allowance agent proposes limits from plain words, and they are saved w
   expect(sent.params).toMatchObject({ perPaymentCap: '3000000', dailyCap: '10000000' });
   expect(phone.prompts).toContain('Turn on offline pay');
 });
+
+test('the eye button hides and shows every amount', async () => {
+  const w = await readyPhone();
+  await render(<App deps={w.deps} />);
+  const amount = await screen.findByTestId('balance-amount');
+  expect(amount).toHaveTextContent(/^\$/);
+  await fireEvent.press(screen.getByLabelText('Hide amounts'));
+  expect(screen.getByTestId('balance-amount')).toHaveTextContent('••••');
+  expect(screen.queryByText(/ready to pay/)).toHaveTextContent(/••••/);
+  await fireEvent.press(screen.getByLabelText('Show amounts'));
+  expect(screen.getByTestId('balance-amount')).toHaveTextContent(/^\$/);
+});

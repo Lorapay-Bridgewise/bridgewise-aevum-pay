@@ -114,6 +114,33 @@ Receipt(bytes32 sessionId,bytes32 nonce,uint8 status,string reason,bytes32 txHas
 status: 0 unknown, 1 submitted, 2 confirmed, 3 rejected, 4 retry
 ```
 
+### Balance statements
+
+A phone with no signal sends `{"t":"state","owner":"0x…","sessionId":"0x…"}` (over the mesh, or
+`POST /v1/pay`). The agent reads the chain at one block and answers with a signed statement:
+
+```
+{"t":"statement","owner":"0x…","sessionId":"0x…","vaultUnits":"3500000","walletUnits":"0",
+ "remainingToday":"8000000","revoked":false,"block":"3912345","readAt":1795430000,
+ "incoming":[{"nonce":"0x…","amount":"500000","from":"0x…","time":1795429900}],
+ "agent":"0x969a…","sig":"0x…"}
+```
+
+`Statement(address owner,bytes32 sessionId,uint256 vaultUnits,uint256 walletUnits,uint256 remainingToday,bool revoked,uint64 block,uint64 readAt)`
+is signed in the same EIP-712 domain as receipts. `incoming` (the last 5 payments to the owner)
+is for display and is not signed. Since the vault pays payees inside it, `vaultUnits` already
+includes money received, so the phone can spend it offline. A session that is not the owner's
+reads as revoked. At most 120 statements per wallet per hour.
+
+### History pages
+
+`{"t":"history","owner":"0x…"}` (add `"before":[block,logIndex]` for the next older page) returns
+up to 8 payments, newest first, as
+`[direction "i"|"o", amount, other side, unix time, nonce, block, logIndex]`, with `more` and a
+signature over `History(address owner,bytes32 itemsHash,uint64 readAt)` (itemsHash is keccak256 of
+the items' JSON). A page fits one mesh reply, so a phone with no signal can read its history
+through nearby phones. `GET /v1/history/:address?before=block,logIndex` gives the same page.
+
 ## Endpoints
 
 | Endpoint | Auth | What |
@@ -123,6 +150,7 @@ status: 0 unknown, 1 submitted, 2 confirmed, 3 rejected, 4 retry
 | `GET /v1/vouchers/:sessionId/:nonce` | none | Receipt for a voucher (public data) |
 | `POST /v1/pay` | none (same rails as the webhook; the IP address counts as the node) | A voucher or status message from a phone with its own internet; answers with the signed receipt |
 | `GET /v1/config` | none | Vault, registry, agent address, which allowance agent, deployed commit |
+| `GET /v1/history/:address` | none | A signed page of payments in and out (`?before=block,logIndex` for older) |
 | `GET /v1/payments/to/:address` | none | Money paid to an address, with who paid and their registered name |
 | `GET /v1/names/:address` | none | The registered name of an address |
 | `GET /v1/names?name=…` | none | The address holding a registered name (any case) |

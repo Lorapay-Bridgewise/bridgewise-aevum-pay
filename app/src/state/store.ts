@@ -21,6 +21,8 @@ export type Payment = {
   payee: Address;
   /** The name shown when paying, if the payee was a contact or shared one in their code */
   payeeName?: string;
+  /** When the phone learned it was paid or refused (ms) */
+  doneAt?: number;
   amount: string;
   maxFee: string;
   createdAt: number;
@@ -48,6 +50,8 @@ export type Snapshot = {
     remainingToday: string;
   };
   readAt: number;
+  /** 'mesh': from the agent's signed statement, carried by nearby phones; otherwise read from the chain */
+  via?: 'chain' | 'mesh';
 };
 
 export type SessionSetup = {
@@ -64,8 +68,22 @@ export type SessionSetup = {
  */
 export type Contact = { address: Address; name: string; addedAt: number; lastPaidAt?: number };
 
-/** Money someone paid this wallet, as the agent saw it on chain. */
-export type Incoming = { id: string; amount: string; from: Address | null; fromName: string | null; at: number; txHash: Hex };
+/**
+ * A payment read from the chain (through the agent, online or over the mesh): money paid to this
+ * wallet ('in'), or money sent from it that this phone did not make itself ('out', for example
+ * from before a reinstall). `from` is the other side in both cases.
+ */
+export type Incoming = {
+  id: string;
+  amount: string;
+  from: Address | null;
+  fromName: string | null;
+  at: number;
+  txHash: Hex;
+  kind?: 'in' | 'out';
+  /** Where it sits on chain, for paging the history */
+  pos?: [number, number];
+};
 
 /** A registered name (PayeeRegistry) as last read, kept for when the phone is offline. */
 export type KnownName = { name: string | null; checkedAt: number };
@@ -77,6 +95,10 @@ export type Settings = {
   onlyRegistered?: boolean;
   /** Show addresses and network links */
   showTechnical: boolean;
+  /** Move money that arrives into offline money by itself while online (default on) */
+  autoReady?: boolean;
+  /** Hide amounts on screen (the eye button) */
+  hideAmounts?: boolean;
 };
 
 type State = {
@@ -91,6 +113,12 @@ type State = {
   names: Record<string, KnownName>;
   /** The agent's registry, if it has one (null: none; undefined: not asked yet) */
   registry?: Address | null;
+  /** The vault this phone's session and readings belong to */
+  vault?: Address;
+  /** History paging: where the next older page starts, and whether there is one */
+  historyCursor?: [number, number] | null;
+  historyMore?: boolean;
+  historyVia?: 'web' | 'mesh';
   owner: Address | null;
   session: SessionSetup | null;
   snapshot: Snapshot | null;
@@ -163,6 +191,9 @@ export const useApp = create<State>()(
         incoming: s.incoming,
         names: s.names,
         registry: s.registry,
+        vault: s.vault,
+        historyCursor: s.historyCursor,
+        historyMore: s.historyMore,
         owner: s.owner,
         session: s.session,
         snapshot: s.snapshot,

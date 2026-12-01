@@ -13,6 +13,8 @@ import {
   defineChain,
   http,
   verifyTypedData,
+  keccak256,
+  toBytes,
   hashTypedData,
   type Address,
   type Hex,
@@ -20,6 +22,8 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { offlineVaultAbi, payeeRegistryAbi } from "../src/abi.js";
 import { claudeProposal, ruleProposal } from "../src/allowance.js";
+import { HISTORY_TYPES, STATEMENT_TYPES } from "../src/settler.js";
+import type { HistoryPage, Statement } from "../src/messages.js";
 import { createApp } from "../src/server.js";
 import { RECEIPT_TYPES, Settler, utcDay } from "../src/settler.js";
 import { assertSafeAgentKey } from "../src/config.js";
@@ -159,6 +163,8 @@ async function viaMesh(inner: unknown, secret = SECRET): Promise<{ status: numbe
 }
 
 const balance = (a: Address) => pub.readContract({ address: token, abi: tokenAbi, functionName: "balanceOf", args: [a] });
+/** Offline money: what someone holds inside the vault (a payee is paid here). */
+const inVault = (a: Address) => pub.readContract({ address: vault, abi: offlineVaultAbi, functionName: "balanceOf", args: [a] }) as Promise<bigint>;
 
 beforeAll(async () => {
   anvil = spawn(process.env.ANVIL_BIN ?? "anvil", ["--port", String(PORT), "--chain-id", String(CHAIN_ID), "--hardfork", "shanghai", "--silent"], {
@@ -238,7 +244,7 @@ afterAll(() => {
 
 describe("settlement agent", () => {
   it("settles a voucher from the mesh and pays payee and agent", async () => {
-    const before = await balance(PAYEE);
+    const before = await inVault(PAYEE);
     const v = newVoucher(2n * ONE);
     const { status, receipt } = await viaMesh(v);
 
@@ -246,7 +252,7 @@ describe("settlement agent", () => {
     expect(receipt!.status).toBe("confirmed");
     expect(receipt!.txHash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(receipt!.fee).toBe("10000");
-    expect(await balance(PAYEE)).toBe(before + 2n * ONE);
+    expect(await inVault(PAYEE)).toBe(before + 2n * ONE);
     expect(await balance(settler.agentAddress)).toBeGreaterThanOrEqual(10_000n);
   });
 
@@ -760,5 +766,91 @@ describe("allowance agent", () => {
     const a = createApp(s, undefined, { fetchImpl: failing });
     const res = await a.request("/v1/allowance", { method: "POST", body: JSON.stringify({ text: "$10 a day this week" }) });
     expect(await res.json()).toMatchObject({ dailyCap: "10000000", days: 7, source: "rules" });
+  });
+});
+
+describe("received money is offline money", () => {
+  it("pays the payee inside the vault, and a signed statement over the mesh says so", async () => {
+    const before = (await pub.readContract({ address: vault, abi: offlineVaultAbi, functionName: "balanceOf", args: [PAYEE] })) as bigint;
+    const v = newVoucher(ONE, { validBefore: twoDays() });
+    expect((await viaMesh(v)).receipt!.status).toBe("confirmed");
+    expect(await pub.readContract({ address: vault, abi: offlineVaultAbi, functionName: "balanceOf", args: [PAYEE] })).toBe(before + ONE);
+
+    const { receipt } = await viaMesh({ t: "state", owner: PAYEE, sessionId: `0x${"00".repeat(32)}` });
+    const st = receipt as unknown as Statement;
+    expect(st).toMatchObject({ t: "statement", owner: PAYEE, vaultUnits: (before + ONE).toString(), revoked: false });
+    expect(Buffer.byteLength(JSON.stringify(st))).toBeLessThan(2048);
+    const ok = await verifyTypedData({
+      address: settler.agentAddress,
+      domain: { name: "Bridgewise Settlement Agent", version: "1", chainId: CHAIN_ID, verifyingContract: vault },
+      types: STATEMENT_TYPES,
+      primaryType: "Statement",
+      message: {
+        owner: st.owner,
+        sessionId: st.sessionId,
+        vaultUnits: BigInt(st.vaultUnits),
+        walletUnits: BigInt(st.walletUnits),
+        remainingToday: BigInt(st.remainingToday),
+        revoked: st.revoked,
+        block: BigInt(st.block),
+        readAt: BigInt(st.readAt),
+      },
+      signature: st.sig,
+    });
+    expect(ok).toBe(true);
+  });
+
+  it("reads another owner's session as revoked, so a phone never spends from it", async () => {
+    const { receipt } = await viaMesh({ t: "state", owner: PAYEE, sessionId });
+    expect((receipt as unknown as Statement).revoked).toBe(true);
+  });
+});
+
+describe("history over the mesh", () => {
+  let feedApp: ReturnType<typeof createApp>;
+  beforeAll(() => {
+    feedApp = createApp(settler, new ActivityFeed(pub as never, vault, 0n));
+  });
+  const ask = async (body: unknown) => {
+    const event = JSON.stringify({ type: "mesh.message", id: crypto.randomUUID(), ik: randomBytes(8).toString("hex"), body: Buffer.from(JSON.stringify(body)).toString("base64") });
+    const res = await feedApp.request("/mesh/webhook", { method: "POST", headers: { "Mesh-Signature": signMesh(SECRET, event) }, body: event });
+    const out = (await res.json()) as { body: string };
+    return JSON.parse(Buffer.from(out.body, "base64").toString("utf8")) as HistoryPage;
+  };
+
+  it("pages through money in and out, signed, each page inside one mesh reply", async () => {
+    for (let i = 0; i < 9; i++) expect((await viaMesh(newVoucher(ONE / 10n, { validBefore: twoDays() }))).receipt!.status).toBe("confirmed");
+    const first = await ask({ t: "history", owner: owner.account.address });
+    expect(first.items).toHaveLength(8);
+    expect(first.more).toBe(true);
+    expect(Buffer.byteLength(Buffer.from(JSON.stringify(first)).toString("base64"))).toBeLessThan(2048 * 1.4);
+    expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(2048);
+    expect((first.items[0] as unknown[])[0]).toBe("o");
+    expect((first.items[0] as unknown[])[2]).toBe(PAYEE);
+    const ok = await verifyTypedData({
+      address: settler.agentAddress,
+      domain: { name: "Bridgewise Settlement Agent", version: "1", chainId: CHAIN_ID, verifyingContract: vault },
+      types: HISTORY_TYPES,
+      primaryType: "History",
+      message: { owner: first.owner, itemsHash: keccak256(toBytes(JSON.stringify(first.items))), readAt: BigInt(first.readAt) },
+      signature: first.sig,
+    });
+    expect(ok).toBe(true);
+
+    const last = first.items.at(-1) as unknown[];
+    const second = await ask({ t: "history", owner: owner.account.address, before: [last[5], last[6]] });
+    expect(second.items.length).toBeGreaterThan(0);
+    const nonces = new Set([...first.items, ...second.items].map((x) => (x as unknown[])[4]));
+    expect(nonces.size).toBe(first.items.length + second.items.length); // no repeats across pages
+
+    const payee = await ask({ t: "history", owner: PAYEE });
+    expect((payee.items[0] as unknown[]).slice(0, 3)).toEqual(["i", (ONE / 10n).toString(), owner.account.address]);
+  });
+
+  it("serves the same pages over the web", async () => {
+    const res = await feedApp.request(`/v1/history/${owner.account.address}`);
+    const page = (await res.json()) as HistoryPage;
+    expect(page.t).toBe("history");
+    expect(page.items.length).toBeGreaterThan(0);
   });
 });

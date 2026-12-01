@@ -9,12 +9,21 @@ import { usd } from '../core/money';
 import { addThisPhone, defaultLimits, makeReady, spendable } from '../payments/engine';
 import { registeredName, shortAddress, useApp, type Incoming, type Payment } from '../state/store';
 import { makeFeed } from '../ui/feed';
+import { useMask } from '../ui/mask';
 import { Icon, type IconName } from '../ui/icons';
 import { Avatar, Button, Card, Chip, Notice, Screen, SectionTitle } from '../ui/kit';
 import { lookOf, lookTone, lookWords, payeeLabel, whenText } from '../ui/paymentView';
 import { colors, fonts, radius, space, type } from '../ui/theme';
 
 type Props = CompositeScreenProps<BottomTabScreenProps<Tabs, 'Home'>, NativeStackScreenProps<RootStack>>;
+
+function ago(ms: number, now = Date.now()) {
+  const min = Math.max(0, Math.round((now - ms) / 60_000));
+  if (min < 1) return 'just now';
+  if (min < 60) return min === 1 ? '1 minute ago' : `${min} minutes ago`;
+  const h = Math.round(min / 60);
+  return h === 1 ? '1 hour ago' : `${h} hours ago`;
+}
 
 function greeting(h = new Date().getHours()) {
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
@@ -31,6 +40,9 @@ export function HomeScreen({ navigation }: Props) {
   const waiting = BigInt(snapshot?.walletUnits ?? '0');
   const ready = left?.balance ?? BigInt(snapshot?.vaultUnits ?? '0');
   const offlineOn = !!session && !!left && !left.revoked && !left.expired;
+  const auto = useApp(s => s.settings.autoReady !== false);
+  const hidden = useApp(s => !!s.settings.hideAmounts);
+  const mask = useMask();
 
   async function act(f: () => Promise<{ ok: boolean; message?: string }>) {
     setBusy(true);
@@ -54,9 +66,23 @@ export function HomeScreen({ navigation }: Props) {
       </View>
 
       <View style={styles.balance} testID="balance">
-        <Text style={{ fontFamily: fonts.regular, fontSize: 14, color: colors.onDeepMuted }}>Your balance</Text>
-        <Text style={[type.money, { fontSize: 48, lineHeight: 52, color: '#FFFFFF', letterSpacing: -1 }]} accessibilityLabel={`Balance ${usd(ready + waiting)}`}>
-          {usd(ready + waiting)}
+        <View style={styles.balanceHead}>
+          <Text style={{ fontFamily: fonts.regular, fontSize: 14, color: colors.onDeepMuted }}>Your balance</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={hidden ? 'Show amounts' : 'Hide amounts'}
+            onPress={() => useApp.getState().setSettings({ hideAmounts: !hidden })}
+            hitSlop={10}
+            style={styles.eye}
+            testID="toggle-amounts">
+            <Icon name={hidden ? 'eye' : 'eyeOff'} size={20} color={colors.onDeep} />
+          </Pressable>
+        </View>
+        <Text
+          style={[type.money, { fontSize: 48, lineHeight: 52, color: '#FFFFFF', letterSpacing: hidden ? 4 : -1 }]}
+          accessibilityLabel={hidden ? 'Balance hidden' : `Balance ${usd(ready + waiting)}`}
+          testID="balance-amount">
+          {mask(usd(ready + waiting))}
         </Text>
         <View style={styles.balanceLine}>
           <Icon name={offlineOn ? 'shieldCheck' : 'alert'} size={18} color={colors.onDeep} />
@@ -64,15 +90,26 @@ export function HomeScreen({ navigation }: Props) {
             {!offlineOn
               ? 'Offline pay is off on this phone.'
               : online
-                ? `${usd(ready)} ready to pay, with or without signal.`
+                ? `${mask(usd(ready))} ready to pay, with or without signal.`
                 : 'You can still pay without signal.'}
           </Text>
         </View>
+        {!online && snapshot?.via === 'mesh' ? (
+          <Text style={{ fontFamily: fonts.regular, fontSize: 13, color: colors.onDeepMuted }} testID="checked-nearby">
+            Balance checked through a nearby phone, {ago(snapshot.readAt)}.
+          </Text>
+        ) : null}
       </View>
 
-      {offlineOn && waiting >= 100_000n ? (
+      {offlineOn && waiting >= 100_000n && auto ? (
         <Card>
-          <Text style={type.label}>{usd(waiting)} is not ready for offline yet</Text>
+          <Text style={type.label}>{mask(usd(waiting))} is being made ready for offline</Text>
+          <Text style={type.small}>{online ? 'This happens by itself and takes a few seconds.' : 'This happens by itself next time the phone has signal.'}</Text>
+        </Card>
+      ) : null}
+      {offlineOn && waiting >= 100_000n && !auto ? (
+        <Card>
+          <Text style={type.label}>{mask(usd(waiting))} is not ready for offline yet</Text>
           <Text style={type.small}>Make it ready so you can spend it without signal. This needs signal now.</Text>
           <Button label="Make it ready" kind="secondary" busy={busy} disabled={!online} onPress={() => act(() => makeReady(engine.deps))} testID="make-ready" />
         </Card>
@@ -95,7 +132,7 @@ export function HomeScreen({ navigation }: Props) {
       </View>
 
       <View style={{ gap: space(2) }}>
-        <SectionTitle right={feed.length > 4 ? <Button label="See all" kind="quiet" onPress={() => navigation.navigate('Activity')} /> : undefined}>
+        <SectionTitle right={<Button label="See all" kind="quiet" onPress={() => navigation.navigate('Activity')} testID="see-all" />}>
           Recent
         </SectionTitle>
         {feed.length === 0 ? <Text style={type.small}>Money you send and receive shows here.</Text> : null}
@@ -127,6 +164,7 @@ function Action({ label, icon, onPress, primary, testID }: { label: string; icon
 export function PaymentRow({ p, onPress }: { p: Payment; onPress: () => void }) {
   const look = lookOf(p);
   const who = payeeLabel(p);
+  const mask = useMask();
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={`${who}, ${usd(BigInt(p.amount))}, ${lookWords[look]}`} onPress={onPress} style={styles.row} testID={`payment-${p.id}`}>
       <Avatar name={who} size={40} />
@@ -137,20 +175,23 @@ export function PaymentRow({ p, onPress }: { p: Payment; onPress: () => void }) 
         <Text style={type.small}>{whenText(p.createdAt)}</Text>
       </View>
       <View style={{ alignItems: 'flex-end', gap: 4 }}>
-        <Text style={[type.money, { fontSize: 16 }]}>-{usd(BigInt(p.amount))}</Text>
+        <Text style={[type.money, { fontSize: 16 }]}>{mask(`-${usd(BigInt(p.amount))}`)}</Text>
         <Chip text={look === 'failed' ? 'Not paid' : lookWords[look]} tone={lookTone[look]} />
       </View>
     </Pressable>
   );
 }
 
-/** Money someone paid this wallet. */
+/** Money someone paid this wallet, or money sent from it that this phone did not make. */
 export function IncomingRow({ i, name, explorer }: { i: Incoming; name: string | null; explorer: string }) {
+  const mask = useMask();
+  const out = i.kind === 'out';
   const who = name ?? (i.from ? shortAddress(i.from) : 'Someone');
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${who} paid you ${usd(BigInt(i.amount))}`}
+      accessibilityLabel={out ? `You paid ${who} ${usd(BigInt(i.amount))}` : `${who} paid you ${usd(BigInt(i.amount))}`}
+      disabled={/^0x0+$/.test(i.txHash)}
       onPress={() => Linking.openURL(`${explorer}/tx/${i.txHash}`)}
       style={styles.row}
       testID={`incoming-${i.id}`}>
@@ -159,11 +200,13 @@ export function IncomingRow({ i, name, explorer }: { i: Incoming; name: string |
         <Text style={type.label} numberOfLines={1}>
           {who}
         </Text>
-        <Text style={type.small}>{i.at ? whenText(i.at) : 'Received'}</Text>
+        <Text style={type.small}>{i.at ? whenText(i.at) : out ? 'Sent' : 'Received'}</Text>
       </View>
       <View style={{ alignItems: 'flex-end', gap: 4 }}>
-        <Text style={[type.money, { fontSize: 16, color: colors.greenDark }]}>+{usd(BigInt(i.amount))}</Text>
-        <Chip text="Received" tone="green" />
+        <Text style={[type.money, { fontSize: 16, color: out ? colors.ink : colors.greenDark }]}>
+          {mask(`${out ? '-' : '+'}${usd(BigInt(i.amount))}`)}
+        </Text>
+        <Chip text={out ? 'Paid' : 'Received'} tone="green" />
       </View>
     </Pressable>
   );
@@ -174,6 +217,8 @@ const styles = StyleSheet.create({
   who: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   balance: { backgroundColor: colors.deep, borderRadius: radius.xl, padding: 22, gap: 14 },
   balanceLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  balanceHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  eye: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginVertical: -10, marginRight: -10 },
   actions: { flexDirection: 'row', gap: 12 },
   action: { flex: 1, borderRadius: 18, paddingVertical: 16, paddingHorizontal: 8, alignItems: 'center', gap: 8 },
   actionPrimary: { backgroundColor: colors.green },

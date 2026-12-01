@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
-import { appDeps, deliverOpen, refreshIncoming, refreshNames, refreshWallet, type Deps } from '../payments/engine';
+import { appDeps, askBalanceOffline, autoTopUp, checkVaultChange, deliverOpen, refreshIncoming, refreshNames, refreshWallet, type Deps } from '../payments/engine';
 import { meshStateText, startMesh, enableMesh, getMesh, type MeshState } from '../mesh';
 import { useApp } from '../state/store';
 
@@ -19,8 +19,12 @@ const Ctx = createContext<Engine | null>(null);
 async function refreshAll(deps: Deps): Promise<boolean> {
   const ok = await refreshWallet(deps);
   if (ok) {
+    await autoTopUp(deps).catch(() => undefined);
     await refreshIncoming(deps).catch(() => undefined);
     await refreshNames(deps).catch(() => undefined);
+  } else {
+    // No signal: ask through nearby phones, so money received offline can be spent offline
+    await askBalanceOffline(deps).catch(() => undefined);
   }
   return ok;
 }
@@ -36,6 +40,7 @@ export function EngineProvider({ children, deps: given }: { children: React.Reac
     (async () => {
       const owner = await deps.owner();
       useApp.getState().setOwner(owner.address);
+      checkVaultChange(deps);
       const s = await startMesh(deps.cfg).catch(() => 'failed' as const);
       if (alive) setMesh(s);
       await refreshAll(deps);

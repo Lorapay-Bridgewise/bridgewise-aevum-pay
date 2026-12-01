@@ -4,7 +4,7 @@ import type { Mesh } from '@bridgewise/mesh-react-native';
 import { AgentApi } from '../core/agentApi';
 import { publicClient, readWalletState, type WalletState } from '../core/chain';
 import { AEVUM_TESTNET, type AppConfig } from '../core/config';
-import { isGenuineReceipt, type Receipt } from '../core/receipt';
+import { isGenuineHistory, isGenuineReceipt, isGenuineStatement, type HistoryPage, type Receipt, type Statement } from '../core/receipt';
 import { payeeRegistryAbi } from '../core/abi';
 import { newVoucher, publicKeyXY, sessionIdOf, signVoucher } from '../core/voucher';
 import { nameProblem, signDepositPermit, signOpenSession, signRegisterName, signReleaseName, signRevoke, signWithdraw, type SessionLimits } from '../core/owner';
@@ -74,6 +74,7 @@ export function toSnapshot(w: WalletState): Snapshot {
       remainingToday: w.session.remainingToday.toString(),
     },
     readAt: w.readAt,
+    via: 'chain',
   };
 }
 
@@ -106,7 +107,12 @@ export function spendable(now = Date.now()) {
     return null;
   }
   const s = snapshot.session;
-  const since = payments.filter(p => p.createdAt > snapshot.readAt && p.status !== 'rejected');
+  // Payments the balance reading may not include yet: every one still on its way, and every one
+  // settled after the reading (a payment settled just before it is counted twice, which only
+  // ever makes the phone more careful, never lets it overspend).
+  const since = payments.filter(
+    p => p.status !== 'rejected' && (p.status !== 'confirmed' || (p.doneAt ?? p.createdAt) > snapshot.readAt),
+  );
   const spentSince = since.reduce((a, p) => a + BigInt(p.amount) + BigInt(p.maxFee), 0n);
   const sameDay = utcDay(snapshot.readAt) === utcDay(now);
   const todaySince = since.filter(p => utcDay(p.createdAt) === utcDay(now)).reduce((a, p) => a + BigInt(p.amount), 0n);
@@ -233,13 +239,13 @@ async function apply(d: Deps, p: Payment, r: unknown): Promise<boolean> {
   const update = (patch: Partial<Payment>) => useApp.getState().updatePayment(p.id, patch);
   switch (rc.status) {
     case 'confirmed':
-      update({ status: 'confirmed', txHash: rc.txHash, fee: rc.fee, reason: rc.reason });
+      update({ status: 'confirmed', txHash: rc.txHash, fee: rc.fee, reason: rc.reason, doneAt: d.now() });
       break;
     case 'submitted':
       update({ status: 'submitted', txHash: rc.txHash });
       break;
     case 'rejected':
-      update({ status: 'rejected', reason: rc.reason });
+      update({ status: 'rejected', reason: rc.reason, doneAt: d.now() });
       break;
     case 'retry':
     case 'unknown':
@@ -324,7 +330,9 @@ export async function withdrawAll(d: Deps): Promise<ActionResult> {
   const w = await readWalletState(d.cfg, d.client, owner.address, null);
   if (w.vaultUnits === 0n) return { ok: false, message: 'There is no offline money to move.' };
   const body = await signWithdraw(d.cfg, owner, { to: owner.address, amount: w.vaultUnits, ownerNonce: w.ownerNonce, deadline: deadline(d) });
-  const r = result(await d.api.withdraw(body), 'Moved back to your balance.');
+  const r = result(await d.api.withdraw(body), 'Moved back to your balance. Automatic offline money is now off, so it stays there.');
+  // Otherwise the next refresh would move it straight back
+  if (r.ok) useApp.getState().setSettings({ autoReady: false });
   await refreshWallet(d);
   return r;
 }
@@ -340,6 +348,59 @@ export async function makeReady(d: Deps): Promise<ActionResult> {
   const w = await readWalletState(d.cfg, d.client, owner.address, null);
   if (w.walletUnits < MIN_READY) return { ok: false, message: 'There is nothing to make ready.' };
   return deposit(d, w.walletUnits);
+}
+
+/** When each automatic step may next be tried (not saved: a restart simply tries again). */
+const nextTry = { ready: 0, starter: 0 };
+let topping = false;
+
+/** Tests only */
+export function resetAutoTopUp() {
+  nextTry.ready = 0;
+  nextTry.starter = 0;
+  topping = false;
+}
+
+/**
+ * Runs on every online refresh, so money is ready to spend offline without anyone pressing a
+ * button:
+ * - an empty wallet (nothing in the balance or in offline money) asks for starter money again,
+ *   at most every 10 minutes, so a wallet set up while the pool was empty still gets it;
+ * - money in the balance (a payment received, starter money, a transfer) is moved into offline
+ *   money, at most every 5 minutes after a failure.
+ * Only while offline pay is on, and unless the person turned "automatic offline money" off.
+ * Needs no fingerprint: it only moves the person's own money between their own wallet and their
+ * own vault balance, signed with the wallet key.
+ */
+export async function autoTopUp(d: Deps): Promise<'readied' | 'asked' | null> {
+  const st = useApp.getState();
+  if (topping || !st.online || st.settings.autoReady === false) return null;
+  const left = spendable(d.now());
+  if (!st.session || !left || left.revoked || left.expired || !st.snapshot) return null;
+  const wallet = BigInt(st.snapshot.walletUnits);
+  const vault = BigInt(st.snapshot.vaultUnits);
+  const now = d.now();
+  topping = true;
+  try {
+    if (wallet === 0n && vault === 0n && st.payments.every(p => isFinal(p.status)) && now >= nextTry.starter) {
+      nextTry.starter = now + 10 * 60_000;
+      const gift = st.owner ? await d.api.starter(st.owner).catch(() => null) : null;
+      if (gift && (gift.status === 'confirmed' || gift.status === 'submitted')) {
+        nextTry.ready = 0;
+        await refreshWallet(d);
+        return 'asked';
+      }
+      return null;
+    }
+    if (wallet >= MIN_READY && now >= nextTry.ready) {
+      const r = await deposit(d, wallet).catch(() => ({ ok: false }) as ActionResult);
+      nextTry.ready = r.ok ? 0 : now + 5 * 60_000;
+      return r.ok ? 'readied' : null;
+    }
+    return null;
+  } finally {
+    topping = false;
+  }
 }
 
 export type SetupStep = 'wallet' | 'money' | 'offline';
@@ -412,6 +473,166 @@ export async function changeLimits(d: Deps, limits: SessionLimits): Promise<Acti
   return r.ok ? { ...r, message: 'New limits saved.' } : r;
 }
 
+// ---------------------------------------------------------------- moving to a new vault
+
+/**
+ * After an app update that points at a new vault, the old phone key, readings and money in
+ * belong to the old one. Forget them (the wallet itself is kept), cancel payments still on
+ * their way through the old vault, and let the person turn offline pay on again.
+ * Returns true when it moved.
+ */
+export function checkVaultChange(d: Deps): boolean {
+  const st = useApp.getState();
+  const now = d.cfg.vault.toLowerCase();
+  if (st.vault && st.vault.toLowerCase() === now) return false;
+  const moved = !!st.vault;
+  if (moved) {
+    for (const p of st.payments) {
+      if (!isFinal(p.status)) st.updatePayment(p.id, { status: 'rejected', reason: 'VaultChanged', doneAt: d.now() });
+    }
+    useApp.setState({ session: null, snapshot: null, incoming: [] });
+  }
+  useApp.setState({ vault: d.cfg.vault });
+  return moved;
+}
+
+// ---------------------------------------------------------------- the balance, through nearby phones
+
+const STATE_EVERY_MS = 60_000;
+let nextState = 0;
+
+/** Tests only */
+export function resetStateAsk() {
+  nextState = 0;
+}
+
+/**
+ * Use a signed balance statement from the agent: the vault balance (which includes money paid
+ * to this wallet, since the vault pays payees inside it), what this phone may still spend
+ * today, and recent money in. Only a statement newer than what the phone already knows is used.
+ */
+export async function applyStatement(d: Deps, st: unknown): Promise<boolean> {
+  const app = useApp.getState();
+  if (!app.owner || !app.session) return false;
+  if (!(await isGenuineStatement(d.cfg, st, { owner: app.owner, sessionId: app.session.sessionId }))) return false;
+  const x = st as Statement;
+  const readAt = x.readAt * 1000;
+  const snap = app.snapshot;
+  if (!snap || readAt > snap.readAt) {
+    useApp.getState().setSnapshot({
+      walletUnits: x.walletUnits,
+      vaultUnits: x.vaultUnits,
+      tokenNonce: snap?.tokenNonce ?? '0',
+      ownerNonce: snap?.ownerNonce ?? '0',
+      session: snap?.session ? { ...snap.session, remainingToday: x.remainingToday, revoked: x.revoked } : null,
+      readAt,
+      via: 'mesh',
+    });
+  }
+  if (x.incoming?.length) {
+    const known = new Set(app.incoming.map(i => i.id));
+    const fresh = x.incoming
+      .filter(i => /^0x[0-9a-fA-F]{64}$/.test(i.nonce) && /^\d{1,30}$/.test(i.amount) && !known.has(i.nonce.toLowerCase()))
+      .map(i => ({
+        id: i.nonce.toLowerCase(),
+        amount: i.amount,
+        from: i.from,
+        fromName: i.from ? (registeredName(app.names, i.from) ?? null) : null,
+        at: (i.time ?? x.readAt) * 1000,
+        txHash: ZERO_TX,
+      }));
+    if (fresh.length) useApp.getState().setIncoming([...fresh, ...app.incoming].sort((a, b) => b.at - a.at));
+  }
+  return true;
+}
+
+/**
+ * Offline: ask the agent for this wallet's balance through nearby phones, about once a minute,
+ * so money paid to this phone while it has no signal can be spent without signal.
+ */
+export async function askBalanceOffline(d: Deps): Promise<boolean> {
+  const app = useApp.getState();
+  if (app.online || !app.owner || !app.session || d.now() < nextState) return false;
+  nextState = d.now() + STATE_EVERY_MS;
+  try {
+    const reply = await d.mesh().sendData(JSON.stringify({ t: 'state', owner: app.owner, sessionId: app.session.sessionId }), {
+      contentType: VOUCHER_CT,
+      timeoutMs: MESH_TIMEOUT_MS,
+    });
+    if (reply.status !== 'delivered' || !reply.body) return false;
+    return applyStatement(d, safeJson(utf8Decode(reply.body)));
+  } catch {
+    return false;
+  }
+}
+
+const ZERO_TX = `0x${'0'.repeat(64)}` as Hex;
+
+// ---------------------------------------------------------------- history, online or through nearby phones
+
+/**
+ * A page of this wallet's payments, newest first: online straight from the agent, offline
+ * through nearby phones. Both are the same signed page. Money in is added to the list; money out
+ * that this phone sent marks its payment as paid (so a payment's status can be learned offline
+ * too); money out this phone did not make is listed as sent.
+ * older: fetch the page after the last one held. Returns how many new entries it added, or null.
+ */
+export async function fetchHistory(d: Deps, o: { older?: boolean } = {}): Promise<number | null> {
+  const app = useApp.getState();
+  if (!app.owner) return null;
+  const before = o.older ? (app.historyCursor ?? null) : null;
+  if (o.older && !before) return 0;
+  let page: unknown = null;
+  let via: 'web' | 'mesh' = 'web';
+  try {
+    if (app.online) {
+      page = await d.api.history(app.owner, before);
+    } else {
+      via = 'mesh';
+      const reply = await d.mesh().sendData(JSON.stringify({ t: 'history', owner: app.owner, ...(before ? { before } : {}) }), {
+        contentType: VOUCHER_CT,
+        timeoutMs: MESH_TIMEOUT_MS,
+      });
+      page = reply.status === 'delivered' && reply.body ? safeJson(utf8Decode(reply.body)) : null;
+    }
+  } catch {
+    return null;
+  }
+  if (!(await isGenuineHistory(d.cfg, page, app.owner))) return null;
+  const h = page as HistoryPage;
+  const st = useApp.getState();
+  const mine = new Map(st.payments.map(p => [p.id.toLowerCase(), p]));
+  const have = new Map(st.incoming.map(i => [i.id, i]));
+  let added = 0;
+  for (const [dir, amount, other, time, nonce, block, logIndex] of h.items) {
+    const id = nonce.toLowerCase();
+    const at = (time ?? h.readAt) * 1000;
+    if (dir === 'o' && mine.has(id)) {
+      const p = mine.get(id)!;
+      if (!isFinal(p.status)) st.updatePayment(p.id, { status: 'confirmed', doneAt: d.now() });
+      continue;
+    }
+    if (!have.has(id)) added++;
+    have.set(id, {
+      id,
+      amount,
+      from: other,
+      fromName: other ? (registeredName(st.names, other) ?? null) : null,
+      at,
+      txHash: have.get(id)?.txHash ?? ZERO_TX,
+      kind: dir === 'i' ? 'in' : 'out',
+      pos: [block, logIndex],
+    });
+  }
+  const last = h.items.at(-1);
+  useApp.setState({
+    incoming: [...have.values()].sort((a, b) => b.at - a.at).slice(0, 200),
+    historyVia: via,
+    ...(o.older || !st.historyCursor ? { historyCursor: last ? [last[5], last[6]] : (st.historyCursor ?? null), historyMore: h.more } : {}),
+  });
+  return added;
+}
+
 // ---------------------------------------------------------------- money in, names, allowance
 
 /** Money paid to this wallet, as the agent saw it on chain. Online only. */
@@ -419,18 +640,26 @@ export async function refreshIncoming(d: Deps): Promise<void> {
   const st = useApp.getState();
   if (!st.online || !st.owner) return;
   const list = await d.api.incoming(st.owner).catch(() => null);
-  if (!list) return;
-  st.setIncoming(
-    list.map(x => ({
-      id: `${x.txHash}:${x.nonce}`,
-      amount: x.amount,
-      from: x.from,
-      fromName: x.fromName,
-      at: (x.time ?? 0) * 1000,
-      txHash: x.txHash,
-    })),
-  );
-  for (const x of list) if (x.from && x.fromName) st.rememberName(x.from, x.fromName, d.now());
+  if (list) {
+    // Merge: keep older pages already fetched; this route adds the explorer link (txHash)
+    const have = new Map(st.incoming.map(i => [i.id, i]));
+    for (const x of list) {
+      const id = x.nonce.toLowerCase();
+      have.set(id, {
+        ...have.get(id),
+        id,
+        amount: x.amount,
+        from: x.from,
+        fromName: x.fromName,
+        at: (x.time ?? 0) * 1000 || (have.get(id)?.at ?? d.now()),
+        txHash: x.txHash,
+        kind: 'in',
+      });
+      if (x.from && x.fromName) st.rememberName(x.from, x.fromName, d.now());
+    }
+    useApp.setState({ incoming: [...have.values()].sort((a, b) => b.at - a.at).slice(0, 200) });
+  }
+  await fetchHistory(d).catch(() => null);
 }
 
 /** Whether the agent has a payee registry (asked once while online). */

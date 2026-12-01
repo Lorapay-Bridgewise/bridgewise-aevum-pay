@@ -113,6 +113,12 @@ export function SafetyScreen({ navigation }: Props) {
           />
         ) : null}
         <ToggleRow
+          label="Make money ready for offline by itself"
+          sub="Money you receive can be spent without signal, with no button to press"
+          value={settings.autoReady !== false}
+          onChange={v => useApp.getState().setSettings({ autoReady: v })}
+        />
+        <ToggleRow
           label="Show technical details"
           sub="Addresses and network links"
           value={settings.showTechnical}

@@ -18,6 +18,11 @@ import {P256} from "@openzeppelin/contracts/utils/cryptography/P256.sol";
 /// the nonce, pays the payee, and pays the submitter a fee no larger than the signed
 /// maximum. The owner never needs the gas token: every owner action also has a
 /// signed version that the agent can relay.
+///
+/// Version 2: the payee is paid into their own balance in this vault, not into their wallet.
+/// Money received is offline money straight away, so a payee whose phone has no signal can
+/// spend it as soon as their phone learns of it (the agent's signed balance statement, carried
+/// back over the mesh). Anyone paid here takes the tUSD8 out to their wallet with withdraw().
 contract OfflineVault is EIP712 {
     using SafeERC20 for IERC20;
 
@@ -299,8 +304,10 @@ contract OfflineVault is EIP712 {
         ss.spentToday = uint128(spent + v.amount);
         balanceOf[owner] -= total;
 
+        // the payee is paid inside the vault: received money is offline money at once
+        balanceOf[v.payee] += v.amount;
+
         // interactions
-        token.safeTransfer(v.payee, v.amount);
         if (fee > 0) token.safeTransfer(feeTo, fee);
 
         emit VoucherSettled(v.sessionId, v.nonce, v.payee, v.amount, fee, feeTo);

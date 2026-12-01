@@ -24,7 +24,9 @@ export type IconName =
   | 'torch'
   | 'pulse'
   | 'alert'
-  | 'copy';
+  | 'copy'
+  | 'eye'
+  | 'eyeOff';
 
 const paths: Record<IconName, React.ReactNode> = {
   home: (
@@ -142,6 +144,20 @@ const paths: Record<IconName, React.ReactNode> = {
       <Circle cx="12" cy="12" r="10" />
       <Path d="M12 7v6" />
       <Circle cx="12" cy="17" r="0.8" />
+    </>
+  ),
+  eye: (
+    <>
+      <Path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <Circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  eyeOff: (
+    <>
+      <Path d="M3 3l18 18" />
+      <Path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1" />
+      <Path d="M6.6 6.6C3.9 8.4 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6" />
+      <Path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
     </>
   ),
   copy: (

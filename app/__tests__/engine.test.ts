@@ -1,7 +1,7 @@
-import { addThisPhone, changeLimits, confirmAndPay, deliverOpen, lookUpName, proposeLimits, refreshIncoming, registerMyName, deposit, pay, PayError, refreshWallet, removeThisPhone, spendable, VOUCHER_CT } from '../src/payments/engine';
+import { addThisPhone, askBalanceOffline, checkVaultChange, fetchHistory, autoTopUp, resetStateAsk, applyStatement, changeLimits, confirmAndPay, deliverOpen, resetAutoTopUp, withdrawAll, lookUpName, proposeLimits, refreshIncoming, registerMyName, deposit, pay, PayError, refreshWallet, removeThisPhone, spendable, VOUCHER_CT } from '../src/payments/engine';
 import { publicKeyXY, sessionIdOf } from '../src/core/voucher';
 import { useApp } from '../src/state/store';
-import { chain, makeWorld, ONE, OWNER, PAYEE, phone, receiptFor, receiptJson, REGISTRY, resetState, STRANGER } from './helpers/world';
+import { AGENT, historyFor, chain, makeWorld, ONE, OWNER, PAYEE, phone, receiptFor, receiptJson, REGISTRY, resetState, statementFor, STRANGER } from './helpers/world';
 
 const payment = (id: string) => useApp.getState().payments.find(p => p.id === id)!;
 const settle = () => new Promise<void>(r => setTimeout(r, 0));
@@ -220,5 +220,157 @@ describe('money in, names and the allowance agent', () => {
     const p = await proposeLimits(w.deps, '$10 a day, $3 at once, until Wednesday');
     expect(p).toMatchObject({ summary: 'Up to $3 a payment and $10 a day, for 3 days.', limits: { perPaymentCap: 3n * ONE, dailyCap: 10n * ONE } });
     expect(await proposeLimits(w.deps, 'make it safe')).toEqual({ question: 'How much?' });
+  });
+});
+
+describe('money made ready by itself', () => {
+  beforeEach(resetAutoTopUp);
+
+  test('moves money that arrives into offline money, without a button', async () => {
+    const w = await setUp();
+    expect(BigInt(useApp.getState().snapshot!.walletUnits)).toBeGreaterThan(0n);
+    expect(await autoTopUp(w.deps)).toBe('readied');
+    expect(w.relayed.filter(r => r.path === '/v1/owner/deposit').at(-1)!.body.amount).toBe(useApp.getState().snapshot!.walletUnits);
+  });
+
+  test('asks for starter money again when the wallet is empty, at most every 10 minutes', async () => {
+    const w = await setUp();
+    chain.walletUnits = 0n;
+    chain.vaultUnits = 0n;
+    await refreshWallet(w.deps);
+    expect(await autoTopUp(w.deps)).toBe('asked');
+    expect(await autoTopUp(w.deps)).toBeNull(); // too soon
+    expect(w.relayed.filter(r => r.path === '/v1/starter')).toHaveLength(1);
+  });
+
+  test('stays off when the person turned it off, and moving money back turns it off', async () => {
+    const w = await setUp();
+    expect((await withdrawAll(w.deps)).ok).toBe(true);
+    expect(useApp.getState().settings.autoReady).toBe(false);
+    expect(await autoTopUp(w.deps)).toBeNull();
+    expect(w.relayed.filter(r => r.path === '/v1/owner/deposit')).toHaveLength(0);
+  });
+
+  test('does nothing offline or with offline pay off', async () => {
+    const w = await setUp();
+    useApp.getState().setOnline(false);
+    expect(await autoTopUp(w.deps)).toBeNull();
+    useApp.setState({ session: null, online: true });
+    expect(await autoTopUp(w.deps)).toBeNull();
+  });
+});
+
+describe('money received offline is spent offline', () => {
+  beforeEach(resetStateAsk);
+  const later = () => Math.floor(Date.now() / 1000) + 5;
+
+  test('a signed statement over the mesh adds money paid to this phone while it had no signal', async () => {
+    const w = await setUp();
+    const st = useApp.getState();
+    const before = spendable()!.balance;
+    useApp.getState().setOnline(false);
+    const nonce = `0x${'07'.repeat(32)}` as const;
+    w.mesh.answerData(async body => {
+      const m = JSON.parse(new TextDecoder().decode(body));
+      expect(m).toEqual({ t: 'state', owner: st.owner, sessionId: st.session!.sessionId });
+      const out = await statementFor(
+        { owner: st.owner!, sessionId: st.session!.sessionId, vaultUnits: before + 3n * ONE, remainingToday: 3n * ONE, readAt: later() },
+        [{ nonce, amount: (3n * ONE).toString(), from: STRANGER.address, time: later() }],
+      );
+      return { status: 'delivered' as const, body: new TextEncoder().encode(JSON.stringify(out)), contentType: 'application/vnd.bwpay.receipt+json', code: null, message: null };
+    });
+    expect(await askBalanceOffline(w.deps)).toBe(true);
+    expect(spendable()!.balance).toBe(before + 3n * ONE);
+    expect(useApp.getState().snapshot!.via).toBe('mesh');
+    expect(useApp.getState().incoming[0]).toMatchObject({ id: nonce, amount: (3n * ONE).toString(), from: STRANGER.address });
+    // and it can be spent at once, still offline
+    const p = await pay(w.deps, PAYEE, before + 2n * ONE > 2n * ONE ? 2n * ONE : ONE);
+    expect(p.amount).toBeTruthy();
+  });
+
+  test('ignores statements signed by anyone else, for another phone, or older than what it knows', async () => {
+    const w = await setUp();
+    const st = useApp.getState();
+    const base = { owner: st.owner!, sessionId: st.session!.sessionId, vaultUnits: 999n * ONE, remainingToday: ONE };
+    expect(await applyStatement(w.deps, await statementFor({ ...base, readAt: later() }, [], STRANGER))).toBe(false);
+    expect(await applyStatement(w.deps, await statementFor({ ...base, sessionId: `0x${'09'.repeat(32)}`, readAt: later() }))).toBe(false);
+    const old = st.snapshot!;
+    expect(await applyStatement(w.deps, await statementFor({ ...base, readAt: Math.floor(old.readAt / 1000) - 60 }))).toBe(true);
+    expect(useApp.getState().snapshot!.vaultUnits).toBe(old.vaultUnits); // older: balance kept
+    expect(AGENT.address).toBe(w.deps.cfg.agentAddress);
+  });
+
+  test('asks at most once a minute, and only without signal', async () => {
+    const w = await setUp();
+    expect(await askBalanceOffline(w.deps)).toBe(false); // online: the chain is read instead
+    useApp.getState().setOnline(false);
+    await askBalanceOffline(w.deps);
+    await askBalanceOffline(w.deps);
+    expect(w.mesh.sentData.filter(m => JSON.parse(new TextDecoder().decode(m.body)).t === 'state')).toHaveLength(1);
+  });
+
+  test('a payment still on its way is counted even after a newer balance reading', async () => {
+    const w = await setUp();
+    useApp.getState().setOnline(false);
+    const before = spendable()!.balance;
+    await pay(w.deps, PAYEE, ONE); // nobody answers: stays on its way
+    const st = useApp.getState();
+    await applyStatement(w.deps, await statementFor({ owner: st.owner!, sessionId: st.session!.sessionId, vaultUnits: before, remainingToday: 3n * ONE, readAt: later() }));
+    expect(spendable()!.balance).toBe(before - ONE - w.deps.cfg.maxFeeUnits);
+  });
+});
+
+test('after an update to a new vault, the old phone key is forgotten and open payments are cancelled', async () => {
+  const w = await setUp();
+  useApp.getState().setOnline(false);
+  await pay(w.deps, PAYEE, ONE);
+  expect(checkVaultChange(w.deps)).toBe(false); // first run: just remembers the vault
+  const moved = { ...w.deps, cfg: { ...w.deps.cfg, vault: '0x1111111111111111111111111111111111111111' as const } };
+  expect(checkVaultChange(moved)).toBe(true);
+  const st = useApp.getState();
+  expect(st.session).toBeNull();
+  expect(st.payments[0]).toMatchObject({ status: 'rejected', reason: 'VaultChanged' });
+  expect(st.owner).toBeTruthy(); // the wallet stays
+  expect(checkVaultChange(moved)).toBe(false);
+});
+
+describe('payments history, online or through nearby phones', () => {
+  const n = (b: string) => `0x${b.repeat(32)}` as `0x${string}`;
+
+  test('offline: a signed page over the mesh lists money in, marks my own payment paid, and pages back', async () => {
+    const w = await setUp();
+    useApp.getState().setOnline(false);
+    const mine = await pay(w.deps, PAYEE, ONE); // nobody answers: on its way
+    const owner = useApp.getState().owner!;
+    const pages = [
+      await historyFor(owner, [['o', '1000000', PAYEE, 1_766_000_300, mine.id, 20, 1], ['i', '500000', STRANGER.address, 1_766_000_200, n('0a'), 19, 0]], true),
+      await historyFor(owner, [['o', '250000', STRANGER.address, 1_766_000_100, n('0b'), 18, 0]], false),
+    ];
+    const asked: unknown[] = [];
+    w.mesh.answerData(async body => {
+      const m = JSON.parse(new TextDecoder().decode(body));
+      if (m.t !== 'history') return null;
+      asked.push(m.before ?? null);
+      return { status: 'delivered' as const, body: new TextEncoder().encode(JSON.stringify(pages[asked.length - 1])), contentType: null, code: null, message: null };
+    });
+    expect(await fetchHistory(w.deps)).toBe(1);
+    expect(useApp.getState().payments.find(p => p.id === mine.id)!.status).toBe('confirmed');
+    expect(useApp.getState().incoming[0]).toMatchObject({ id: n('0a'), kind: 'in', from: STRANGER.address });
+    expect(useApp.getState()).toMatchObject({ historyMore: true, historyCursor: [19, 0], historyVia: 'mesh' });
+
+    expect(await fetchHistory(w.deps, { older: true })).toBe(1);
+    expect(asked).toEqual([null, [19, 0]]);
+    expect(useApp.getState().incoming.find(i => i.id === n('0b'))).toMatchObject({ kind: 'out', amount: '250000' });
+    expect(useApp.getState().historyMore).toBe(false);
+  });
+
+  test('online: the same page from the agent; a page signed by anyone else is ignored', async () => {
+    const w = await setUp();
+    const owner = useApp.getState().owner!;
+    w.replies.push(async path => (path.startsWith('/v1/history/') ? { json: await historyFor(owner, [['i', '700000', STRANGER.address, 1_766_000_000, n('0c'), 5, 0]], false, STRANGER) } : undefined));
+    expect(await fetchHistory(w.deps)).toBeNull();
+    w.replies.unshift(async path => (path.startsWith('/v1/history/') ? { json: await historyFor(owner, [['i', '700000', STRANGER.address, 1_766_000_000, n('0c'), 5, 0]]) } : undefined));
+    expect(await fetchHistory(w.deps)).toBe(1);
+    expect(useApp.getState().historyVia).toBe('web');
   });
 });

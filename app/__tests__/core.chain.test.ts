@@ -184,7 +184,8 @@ test('a new wallet with no gas deposits, adds a phone key, pays offline, revokes
   expect(JSON.stringify(msg).length).toBeLessThan(2048); // fits one mesh message
   const v = fromMessage(msg);
   await mined(await relayer.writeContract({ ...vault, functionName: 'settle', args: [v, msg.r, msg.s, 10_000n, RELAYER.address] }));
-  expect(await pub.readContract({ address: cfg.token, abi: tokenAbi, functionName: 'balanceOf', args: [payee] })).toBe(ONE + ONE / 2n);
+  // The vault pays the payee inside it: received money is offline money at once
+  expect(await pub.readContract({ ...vault, functionName: 'balanceOf', args: [payee] })).toBe(ONE + ONE / 2n);
 
   // The same voucher cannot be paid twice
   await expect(pub.simulateContract({ ...vault, functionName: 'settle', args: [v, msg.r, msg.s, 0n, RELAYER.address], account: RELAYER })).rejects.toThrow(

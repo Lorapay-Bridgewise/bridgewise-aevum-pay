@@ -74,6 +74,11 @@ export class AgentApi {
     return this.get('/v1/config');
   }
 
+  /** A signed page of payments in and out (the same page the mesh carries). */
+  history(address: Hex, before?: [number, number] | null): Promise<unknown> {
+    return this.get(`/v1/history/${address}${before ? `?before=${before[0]},${before[1]}` : ''}`);
+  }
+
   async incoming(address: Hex): Promise<IncomingPayment[]> {
     return (await this.get<{ payments: IncomingPayment[] }>(`/v1/payments/to/${address}`)).payments;
   }
