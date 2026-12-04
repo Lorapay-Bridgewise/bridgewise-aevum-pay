@@ -213,8 +213,10 @@ forge script script/DeployRegistry.s.sol --rpc-url aevum --account aevum-payer -
    held is spendable offline throughout.
 6. **Registered names are first come, first served.** The registry proves which wallet holds a name, not
    who someone is in the world, so the app says "registered name", never "verified identity".
-7. **The Bridgewise Mesh SDK is not part of this repository.** The app needs it next to this
-   repository (`../../mesh-sdk`) to build.
+7. **The Bridgewise Mesh SDK is provided as a prebuilt binary.** The core BLE mesh protocol is proprietary IP.
+   The repository includes a prebuilt, obfuscated AAR in `mesh-sdk/prebuilt/` so judges can build and run the full app with real offline capabilities.
+   The React Native wrapper in `mesh-sdk/react-native/` is open source and provides the TypeScript interface.
+   To rebuild the SDK from source, you would need access to the private Bridgewise repository.
 
 ## Agent API reference
 
