@@ -1,0 +1,60 @@
+// The React Native module, built inside the app's Gradle build (autolinking).
+//
+// IP-protection model: the proprietary BLE mesh engine (mesh-core + mesh-android) ships as a
+// prebuilt, R8-obfuscated AAR in ../prebuilt/ rather than as Kotlin source. This module compiles
+// only the thin React Native bridge (BridgewiseMeshModule / BridgewiseMeshPackage) against that
+// AAR. Judges get a fully working offline-mesh app; the protocol/crypto source stays private.
+//
+// To rebuild the AAR from source, see mesh-sdk/prebuilt/README.md (private Bridgewise repo).
+
+buildscript {
+    ext.safeExtGet = { prop, fallback -> rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback }
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // Used only when the app's build doesn't already provide them (React Native apps do)
+        classpath("com.android.tools.build:gradle:8.11.1")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.0")
+    }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+
+// The obfuscated SDK binary. Exactly one .aar must live in ../prebuilt/.
+def prebuiltDir = file("../prebuilt")
+def prebuiltAars = fileTree(dir: prebuiltDir, include: ["*.aar"]).files
+if (prebuiltAars.isEmpty()) {
+    throw new GradleException(
+        "Bridgewise Mesh: no prebuilt AAR found in ${prebuiltDir.canonicalPath}. " +
+        "Drop the obfuscated mesh-sdk AAR there (see mesh-sdk/prebuilt/README.md).")
+}
+
+android {
+    namespace "io.bridgewise.mesh.reactnative"
+    compileSdk safeExtGet("compileSdkVersion", 36)
+
+    defaultConfig {
+        minSdk safeExtGet("minSdkVersion", 24)
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+repositories {
+    google()
+    mavenCentral()
+    flatDir { dirs prebuiltDir }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+    // The proprietary mesh engine + RN bridge, prebuilt and obfuscated.
+    api(prebuiltAars)
+}

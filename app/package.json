@@ -11,7 +11,7 @@
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
-    "@bridgewise/mesh-react-native": "file:../../mesh-sdk/react-native",
+    "@bridgewise/mesh-react-native": "file:../mesh-sdk/react-native",
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "@react-native-async-storage/async-storage": "^3.1.1",
