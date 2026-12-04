@@ -1,0 +1,251 @@
+1
+00:00:02,000 --> 00:00:06,500
+In regions with unreliable connectivity,
+
+2
+00:00:06,500 --> 00:00:11,000
+digital payments can fail exactly when people need them.
+
+3
+00:00:11,000 --> 00:00:16,000
+Bridgewise Aevum Pay is designed to let stablecoin payments
+
+4
+00:00:16,000 --> 00:00:19,000
+continue when the payer has no signal.
+
+5
+00:00:19,500 --> 00:00:24,000
+In this demonstration, the Horizonpay K11
+
+6
+00:00:24,000 --> 00:00:27,500
+is the offline payer.
+
+7
+00:00:27,500 --> 00:00:32,000
+The Samsung A7 is the payee and gateway phone
+
+8
+00:00:32,000 --> 00:00:35,000
+with internet access.
+
+9
+00:00:35,500 --> 00:00:38,500
+The system has three layers.
+
+10
+00:00:38,500 --> 00:00:43,000
+On QDay Aevum testnet, the OfflineVault contract
+
+11
+00:00:43,000 --> 00:00:47,500
+holds deposits, enforces scoped sessions,
+
+12
+00:00:47,500 --> 00:00:51,000
+payment caps, expiry,
+
+13
+00:00:51,000 --> 00:00:55,500
+and verifies P-256 voucher signatures.
+
+14
+00:00:55,500 --> 00:01:00,000
+PayeeRegistry provides confirmation of payee
+
+15
+00:01:00,000 --> 00:01:04,500
+by connecting registered names with wallet addresses.
+
+16
+00:01:05,000 --> 00:01:09,500
+The wallet creates a payment voucher locally.
+
+17
+00:01:09,500 --> 00:01:14,000
+It contains the payee, amount, maximum fee,
+
+18
+00:01:14,000 --> 00:01:17,500
+a unique nonce, and a deadline.
+
+19
+00:01:17,500 --> 00:01:22,000
+The K11 signs it locally
+
+20
+00:01:22,000 --> 00:01:25,500
+and sends it over Bridgewise Mesh.
+
+21
+00:01:26,000 --> 00:01:29,500
+Here, the K11 is offline.
+
+22
+00:01:29,500 --> 00:01:33,500
+I scan the Samsung's QR code
+
+23
+00:01:33,500 --> 00:01:37,500
+and confirm the registered payee name.
+
+24
+00:01:37,500 --> 00:01:42,000
+I enter one dollar of test tUSD8
+
+25
+00:01:42,000 --> 00:01:46,500
+and approve the payment using the device PIN.
+
+26
+00:01:47,000 --> 00:01:51,500
+The signed voucher is now ready
+
+27
+00:01:51,500 --> 00:01:54,500
+to travel through the mesh.
+
+28
+00:01:54,500 --> 00:01:59,000
+The Samsung gateway receives it
+
+29
+00:01:59,000 --> 00:02:02,500
+and forwards it to the settlement agent.
+
+30
+00:02:03,000 --> 00:02:07,500
+The settlement agent simulates the transaction
+
+31
+00:02:07,500 --> 00:02:10,500
+before submitting it.
+
+32
+00:02:10,500 --> 00:02:14,500
+It checks the signature, session status,
+
+33
+00:02:14,500 --> 00:02:18,500
+payment cap, daily cap, expiry,
+
+34
+00:02:18,500 --> 00:02:22,500
+gas budget, and signed fee limit.
+
+35
+00:02:22,500 --> 00:02:27,000
+Only when those checks pass
+
+36
+00:02:27,000 --> 00:02:30,500
+does it call settle on Aevum.
+
+37
+00:02:31,000 --> 00:02:35,500
+This is the settlement activity
+
+38
+00:02:35,500 --> 00:02:40,000
+and the corresponding transaction
+
+39
+00:02:40,000 --> 00:02:43,500
+on the Aevum explorer.
+
+40
+00:02:43,500 --> 00:02:47,500
+The payee receives the signed amount,
+
+41
+00:02:47,500 --> 00:02:51,500
+the agent takes only the permitted fee,
+
+42
+00:02:51,500 --> 00:02:56,000
+and a signed receipt is returned to the payer.
+
+43
+00:02:56,500 --> 00:03:01,000
+The design also handles failure safely.
+
+44
+00:03:01,000 --> 00:03:05,500
+A voucher cannot be spent twice
+
+45
+00:03:05,500 --> 00:03:09,500
+because its nonce is consumed during settlement.
+
+46
+00:03:09,500 --> 00:03:14,000
+A payment above the session cap
+
+47
+00:03:14,000 --> 00:03:18,000
+is rejected before the agent spends gas.
+
+48
+00:03:18,000 --> 00:03:22,500
+And if the owner revokes the phone session,
+
+49
+00:03:22,500 --> 00:03:26,500
+that phone can no longer spend from the vault.
+
+50
+00:03:27,000 --> 00:03:31,500
+The allowance agent turns plain language,
+
+51
+00:03:31,500 --> 00:03:36,000
+such as ten dollars a day this week,
+
+52
+00:03:36,000 --> 00:03:40,000
+into proposed spending limits.
+
+53
+00:03:40,000 --> 00:03:44,500
+The person reviews and approves the proposal,
+
+54
+00:03:44,500 --> 00:03:49,000
+while the contract enforces the hard ceilings.
+
+55
+00:03:49,000 --> 00:03:53,000
+The AI proposes; the contract controls.
+
+56
+00:03:53,500 --> 00:03:58,000
+Bridgewise Aevum Pay combines decentralized payments,
+
+57
+00:03:58,000 --> 00:04:02,000
+confirmation of payee,
+
+58
+00:04:02,000 --> 00:04:06,500
+and a native AI assistant on QDay Aevum testnet.
+
+59
+00:04:06,500 --> 00:04:11,000
+It is built for merchants and consumers
+
+60
+00:04:11,000 --> 00:04:15,000
+who need payments to work where the internet does not.
+
+61
+00:04:15,500 --> 00:04:19,500
+This is Bridgewise Aevum Pay:
+
+62
+00:04:19,500 --> 00:04:24,000
+secure, verifiable stablecoin payments,
+
+63
+00:04:24,000 --> 00:04:27,500
+even when the payer is offline.
